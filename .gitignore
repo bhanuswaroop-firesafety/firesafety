@@ -15,8 +15,6 @@ dist-ssr
 .tanstack/**
 .nitro
 *.local
-.env
-.env.*
 !.env.example
 
 # Wrangler / Cloudflare / Firebase
@@ -25,7 +23,6 @@ dist-ssr
 .firebase/
 
 # Editor directories and files
-.vscode/*
 !.vscode/extensions.json
 .idea
 .DS_Store
@@ -36,3 +33,4 @@ dist-ssr
 *.sw?
 
 .vercel
+config.bat
