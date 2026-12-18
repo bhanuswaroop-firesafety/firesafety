@@ -1,5 +1,5 @@
-import { app } from "./firebase";
-import { getStorage, ref, uploadBytes, getDownloadURL } from "firebase/storage";
+import { app, auth } from "./firebase";
+import { getStorage, ref, uploadBytesResumable, getDownloadURL } from "firebase/storage";
 import type { ProductItem } from "./types";
 
 export interface ImageUploadResult {
@@ -12,10 +12,10 @@ export interface ImageUploadResult {
 }
 
 /**
- * Modern smartphones & DSLRs capture 12MB - 30MB photos.
- * Maximum acceptance limit set to 35 MB.
+ * Modern smartphones & DSLRs capture 12MB - 45MB photos.
+ * Maximum acceptance limit set to 50 MB for Cloud Storage uploads.
  */
-export const MAX_IMAGE_SIZE_MB = 35;
+export const MAX_IMAGE_SIZE_MB = 50;
 export const MAX_IMAGE_SIZE_BYTES = MAX_IMAGE_SIZE_MB * 1024 * 1024;
 
 /**
@@ -156,20 +156,19 @@ export async function compressImage(
 }
 
 /**
- * Attempts upload to Firebase Storage with automatic fallback bucket URL resolution.
+ * Attempts resumable upload to Firebase Cloud Storage with automatic bucket resolution.
+ * Supports large multi-MB files cleanly with byte-level progress.
  */
 async function uploadToFirebaseStorage(
   uniquePath: string,
   blobOrFile: Blob | File,
   fileName: string,
+  onByteProgress?: (pct: number) => void,
 ): Promise<string> {
   const bucketsToTry = [
-    // 1. Default configured storage bucket
     undefined,
-    // 2. Direct bucket names
     "sri-udharchi-enterprises-c3be7.firebasestorage.app",
     "sri-udharchi-enterprises-c3be7.appspot.com",
-    // 3. gs:// bucket URIs
     "gs://sri-udharchi-enterprises-c3be7.firebasestorage.app",
     "gs://sri-udharchi-enterprises-c3be7.appspot.com",
   ];
@@ -180,21 +179,36 @@ async function uploadToFirebaseStorage(
     try {
       const storage = bucket ? getStorage(app, bucket) : getStorage(app);
       const storageRef = ref(storage, uniquePath);
-      await uploadBytes(storageRef, blobOrFile, {
+      const metadata = {
         contentType: blobOrFile.type || "image/jpeg",
         customMetadata: {
           originalName: fileName,
+          uploadedBy: auth.currentUser?.email || auth.currentUser?.uid || "admin",
           uploadedAt: new Date().toISOString(),
         },
+      };
+
+      await new Promise<void>((resolve, reject) => {
+        const uploadTask = uploadBytesResumable(storageRef, blobOrFile, metadata);
+        uploadTask.on(
+          "state_changed",
+          (snapshot) => {
+            if (onByteProgress && snapshot.totalBytes > 0) {
+              onByteProgress(Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100));
+            }
+          },
+          (err) => reject(err),
+          () => resolve(),
+        );
       });
+
       return await getDownloadURL(storageRef);
     } catch (err) {
       lastError = err;
-      // Continue to next bucket candidate if bucket wasn't found
     }
   }
 
-  throw lastError || new Error("Failed to upload to Firebase Storage.");
+  throw lastError || new Error("Failed to upload to Firebase Cloud Storage.");
 }
 
 /**
@@ -308,29 +322,44 @@ export async function uploadProductImage(file: File): Promise<ImageUploadResult>
 }
 
 /**
- * Uploads multiple product images concurrently with progress tracking.
+ * Uploads multiple product images concurrently (batches of 3) to Cloud Storage with progress tracking.
  */
 export async function uploadProductImages(
   files: File[],
   onProgress?: (completed: number, total: number) => void,
 ): Promise<ImageUploadResult[]> {
-  const results: ImageUploadResult[] = [];
+  const results: ImageUploadResult[] = new Array(files.length);
+  const errors: string[] = [];
   let completed = 0;
 
-  for (const file of files) {
-    try {
-      const res = await uploadProductImage(file);
-      results.push(res);
-    } catch (err) {
-      console.error(`Failed to process image ${file.name}:`, err);
-    }
-    completed++;
-    if (onProgress) {
-      onProgress(completed, files.length);
-    }
+  const CONCURRENCY = 3;
+  for (let i = 0; i < files.length; i += CONCURRENCY) {
+    const batch = files.slice(i, i + CONCURRENCY);
+    await Promise.all(
+      batch.map(async (file, offset) => {
+        const idx = i + offset;
+        try {
+          const res = await uploadProductImage(file);
+          results[idx] = res;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.error(`Failed to upload image ${file.name}:`, err);
+          errors.push(`${file.name}: ${msg}`);
+        } finally {
+          completed++;
+          if (onProgress) {
+            onProgress(completed, files.length);
+          }
+        }
+      }),
+    );
   }
 
-  return results;
+  const successful = results.filter(Boolean);
+  if (successful.length === 0 && errors.length > 0) {
+    throw new Error(`Upload failed: ${errors[0]}`);
+  }
+  return successful;
 }
 
 /**

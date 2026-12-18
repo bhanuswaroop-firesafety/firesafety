@@ -57,6 +57,7 @@ import {
   submitFeedback,
   subscribeReminders,
   subscribeUserReminders,
+  processRenewalMilestones,
   subscribeNotifications,
   markNotificationRead,
   getOrderForTracking,
@@ -295,6 +296,7 @@ export function LoginPage({ initialMode = "login", initialTab }: LoginPageProps 
 
     const unsubReminders = subscribeUserReminders(user.uid, (myReminders) => {
       setUserReminders(myReminders);
+      processRenewalMilestones(myReminders, user.uid).catch(() => {});
     });
 
     const unsubNotes = subscribeNotifications(user.uid, (notes) => {
@@ -873,6 +875,74 @@ export function LoginPage({ initialMode = "login", initialTab }: LoginPageProps 
                   </Button>
                 </div>
               )}
+
+              {/* 30 / 60 / 90-Day In-Page Refill & Renewal Alert Banner */}
+              {(() => {
+                const todayStr = getKolkataDateString();
+                const urgentReminders = userReminders.filter((r) => {
+                  if (r.status === "completed") return false;
+                  const diff = getDaysDiff(todayStr, r.renewalDate);
+                  return diff <= 90;
+                });
+                if (urgentReminders.length === 0) return null;
+                const overdueCount = urgentReminders.filter((r) => getDaysDiff(todayStr, r.renewalDate) < 0).length;
+                const d30Count = urgentReminders.filter((r) => {
+                  const d = getDaysDiff(todayStr, r.renewalDate);
+                  return d >= 0 && d <= 30;
+                }).length;
+                const d60Count = urgentReminders.filter((r) => {
+                  const d = getDaysDiff(todayStr, r.renewalDate);
+                  return d > 30 && d <= 60;
+                }).length;
+                const d90Count = urgentReminders.filter((r) => {
+                  const d = getDaysDiff(todayStr, r.renewalDate);
+                  return d > 60 && d <= 90;
+                }).length;
+                return (
+                  <div className="rounded-2xl border border-orange-500/40 bg-orange-500/10 p-4 sm:p-5 text-orange-950 dark:text-orange-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm animate-in fade-in">
+                    <div className="flex items-start sm:items-center gap-3">
+                      <div className="size-10 rounded-xl bg-orange-500/20 text-orange-600 dark:text-orange-400 flex items-center justify-center shrink-0">
+                        <RotateCcw className="size-5" />
+                      </div>
+                      <div>
+                        <div className="font-bold text-sm flex flex-wrap items-center gap-2">
+                          <span>Safety Refill &amp; Renewal Schedule Active</span>
+                          {overdueCount > 0 && (
+                            <span className="rounded-full bg-red-600 text-white px-2 py-0.5 text-[10px] font-bold">
+                              {overdueCount} Overdue
+                            </span>
+                          )}
+                          {d30Count > 0 && (
+                            <span className="rounded-full bg-orange-600 text-white px-2 py-0.5 text-[10px] font-bold">
+                              {d30Count} Due in 30d
+                            </span>
+                          )}
+                          {d60Count > 0 && (
+                            <span className="rounded-full bg-amber-600 text-white px-2 py-0.5 text-[10px] font-bold">
+                              {d60Count} Due in 60d
+                            </span>
+                          )}
+                          {d90Count > 0 && (
+                            <span className="rounded-full bg-blue-600 text-white px-2 py-0.5 text-[10px] font-bold">
+                              {d90Count} Due in 90d
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-orange-900/80 dark:text-orange-200/80 mt-0.5">
+                          Automated 30 / 60 / 90-day refill alerts are active for your equipment via in-page notifications, SMS &amp; email.
+                        </p>
+                      </div>
+                    </div>
+                    <Button
+                      onClick={() => setAccountTab("renewals")}
+                      className="shrink-0 bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs gap-1.5 shadow-sm"
+                    >
+                      <RotateCcw className="size-3.5" />
+                      <span>View 30/60/90d Schedule</span>
+                    </Button>
+                  </div>
+                );
+              })()}
 
               {/* User Identity Header Card */}
               <div className="rounded-2xl border border-border bg-card p-5 sm:p-6 shadow-xl backdrop-blur-md">
@@ -1615,6 +1685,53 @@ export function LoginPage({ initialMode = "login", initialTab }: LoginPageProps 
               {/* TAB CONTENT: UPCOMING RENEWALS & REFILLS (Task E) */}
               {accountTab === "renewals" && (
                 <div className="space-y-4">
+                  {/* 30 / 60 / 90-Day Milestone Overview */}
+                  {userReminders.length > 0 && (() => {
+                    const todayStr = getKolkataDateString();
+                    const activeRems = userReminders.filter((r) => r.status !== "completed");
+                    const overdueCnt = activeRems.filter((r) => getDaysDiff(todayStr, r.renewalDate) < 0).length;
+                    const d30Cnt = activeRems.filter((r) => {
+                      const d = getDaysDiff(todayStr, r.renewalDate);
+                      return d >= 0 && d <= 30;
+                    }).length;
+                    const d60Cnt = activeRems.filter((r) => {
+                      const d = getDaysDiff(todayStr, r.renewalDate);
+                      return d > 30 && d <= 60;
+                    }).length;
+                    const d90Cnt = activeRems.filter((r) => {
+                      const d = getDaysDiff(todayStr, r.renewalDate);
+                      return d > 60 && d <= 90;
+                    }).length;
+                    return (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-3.5">
+                          <span className="text-[10px] font-bold uppercase text-red-600 dark:text-red-400 block">
+                            Overdue
+                          </span>
+                          <span className="text-xl font-black text-red-600 dark:text-red-400">{overdueCnt}</span>
+                        </div>
+                        <div className="rounded-xl border border-orange-500/30 bg-orange-500/10 p-3.5">
+                          <span className="text-[10px] font-bold uppercase text-orange-600 dark:text-orange-400 block">
+                            Within 30 Days
+                          </span>
+                          <span className="text-xl font-black text-orange-600 dark:text-orange-400">{d30Cnt}</span>
+                        </div>
+                        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5">
+                          <span className="text-[10px] font-bold uppercase text-amber-600 dark:text-amber-400 block">
+                            31–60 Days
+                          </span>
+                          <span className="text-xl font-black text-amber-600 dark:text-amber-400">{d60Cnt}</span>
+                        </div>
+                        <div className="rounded-xl border border-blue-500/30 bg-blue-500/10 p-3.5">
+                          <span className="text-[10px] font-bold uppercase text-blue-600 dark:text-blue-400 block">
+                            61–90 Days
+                          </span>
+                          <span className="text-xl font-black text-blue-600 dark:text-blue-400">{d90Cnt}</span>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   {userReminders.length === 0 ? (
                     <div className="rounded-2xl border border-border bg-card p-10 text-center space-y-3">
                       <div className="size-12 rounded-full bg-muted/60 mx-auto flex items-center justify-center text-muted-foreground">
@@ -1622,7 +1739,7 @@ export function LoginPage({ initialMode = "login", initialTab }: LoginPageProps 
                       </div>
                       <h3 className="font-bold text-foreground">No Upcoming Refills or Renewals</h3>
                       <p className="text-xs text-muted-foreground max-w-md mx-auto">
-                        Sri Udharchi automatically monitors warranty, chemical expiration, and mandatory hydro-test refill cycles for your registered equipment. Reminders appear here once equipment orders are delivered.
+                        Sri Udharchi automatically monitors warranty, chemical expiration, and mandatory hydro-test refill cycles for your registered equipment with 30, 60 &amp; 90-day alerts as soon as you place an order.
                       </p>
                     </div>
                   ) : (
@@ -1630,7 +1747,19 @@ export function LoginPage({ initialMode = "login", initialTab }: LoginPageProps 
                       const today = getKolkataDateString();
                       const daysLeft = getDaysDiff(today, rem.renewalDate);
                       const isOverdue = daysLeft < 0;
-                      const isDueSoon = daysLeft >= 0 && daysLeft <= 14;
+                      const isDue30 = daysLeft >= 0 && daysLeft <= 30;
+                      const isDue60 = daysLeft > 30 && daysLeft <= 60;
+                      const isDue90 = daysLeft > 60 && daysLeft <= 90;
+                      const isDueSoon = isDue30;
+                      const windowBadge = isOverdue
+                        ? "Overdue"
+                        : isDue30
+                          ? "30-Day Window"
+                          : isDue60
+                            ? "60-Day Window"
+                            : isDue90
+                              ? "90-Day Window"
+                              : "Scheduled";
 
                       return (
                         <div
@@ -1649,12 +1778,14 @@ export function LoginPage({ initialMode = "login", initialTab }: LoginPageProps 
                                       ? "bg-emerald-500/15 text-emerald-600"
                                       : isOverdue
                                         ? "bg-red-500/15 text-red-600"
-                                        : isDueSoon
-                                          ? "bg-amber-500/15 text-amber-600"
-                                          : "bg-blue-500/15 text-blue-600"
+                                        : isDue30
+                                          ? "bg-orange-500/15 text-orange-600"
+                                          : isDue60
+                                            ? "bg-amber-500/15 text-amber-600"
+                                            : "bg-blue-500/15 text-blue-600"
                                   }`}
                                 >
-                                  {rem.status === "completed" ? "Completed" : isOverdue ? "Overdue" : rem.status}
+                                  {rem.status === "completed" ? "Completed" : windowBadge}
                                 </span>
                               </div>
                               <p className="text-xs text-muted-foreground mt-0.5">

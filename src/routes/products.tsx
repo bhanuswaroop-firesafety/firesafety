@@ -27,7 +27,13 @@ import { useAuth } from "@/lib/auth-context";
 import { AuthRequiredModal } from "@/components/auth-required-modal";
 import { PromotionalOfferSection } from "@/components/promo-banner";
 import { seoHead, schemas } from "@/lib/seo";
-import { DEFAULT_PRODUCTS, resolveProductDisplayImage, getProductFallbackImage } from "@/lib/catalog-data";
+import {
+  DEFAULT_PRODUCTS,
+  resolveProductDisplayImage,
+  getProductFallbackImage,
+  getProductCategories,
+  productMatchesCategory,
+} from "@/lib/catalog-data";
 import extinguisherImg from "@/assets/fire-extinguisher.jpg";
 
 export const Route = createFileRoute("/products")({
@@ -165,7 +171,7 @@ export function ProductsPage() {
   // Compute all available categories from requested categories list + any active products
   const allCategories = useMemo(() => {
     const productCategories = Array.from(
-      new Set(activeProducts.map((p) => p.category).filter(Boolean)),
+      new Set(activeProducts.flatMap((p) => getProductCategories(p))),
     );
     const combined = Array.from(new Set([...CATEGORIES, ...productCategories]));
     return ["All", ...combined];
@@ -179,7 +185,7 @@ export function ProductsPage() {
 
     const searchableFields = [
       p.name || "",
-      p.category || "",
+      ...getProductCategories(p),
       p.description || "",
       p.sku || "",
       ...(p.specs || []),
@@ -209,7 +215,7 @@ export function ProductsPage() {
   // Matches within the specifically selected category
   const categoryMatches = useMemo(() => {
     if (selectedCategory === "All") return allSearchMatches;
-    return allSearchMatches.filter((p) => p.category === selectedCategory);
+    return allSearchMatches.filter((p) => productMatchesCategory(p, selectedCategory));
   }, [allSearchMatches, selectedCategory]);
 
   // Auto-expand search across categories if current category returned 0 results but other categories have matches
@@ -322,7 +328,7 @@ export function ProductsPage() {
               const count =
                 cat === "All"
                   ? activeProducts.length
-                  : activeProducts.filter((p) => p.category === cat).length;
+                  : activeProducts.filter((p) => productMatchesCategory(p, cat)).length;
               const isActive = selectedCategory === cat;
               return (
                 <button
@@ -377,7 +383,7 @@ export function ProductsPage() {
 
                   {/* 11 Requested Categories from User's Screenshot */}
                   {CATEGORIES.map((cat) => {
-                    const count = activeProducts.filter((p) => p.category === cat).length;
+                    const count = activeProducts.filter((p) => productMatchesCategory(p, cat)).length;
                     const isActive = selectedCategory === cat;
 
                     return (
@@ -723,7 +729,7 @@ export function ProductsPage() {
               </button>
 
               {CATEGORIES.map((cat) => {
-                const count = activeProducts.filter((p) => p.category === cat).length;
+                const count = activeProducts.filter((p) => productMatchesCategory(p, cat)).length;
                 const isActive = selectedCategory === cat;
                 return (
                   <button

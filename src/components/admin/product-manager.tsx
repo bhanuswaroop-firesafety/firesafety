@@ -9,7 +9,12 @@ import {
   seedOfficialCategories,
   CATEGORIES,
 } from "@/lib/db-service";
-import { resolveProductDisplayImage, getProductFallbackImage } from "@/lib/catalog-data";
+import {
+  resolveProductDisplayImage,
+  getProductFallbackImage,
+  getProductCategories,
+  productMatchesCategory,
+} from "@/lib/catalog-data";
 import type { ProductItem, CategoryItem } from "@/lib/types";
 import {
   uploadProductImage,
@@ -201,6 +206,7 @@ export function ProductManager({
   const [formData, setFormData] = useState<Partial<ProductItem>>({
     name: "",
     category: categories[0]?.name || CATEGORIES[0] || "Apartments",
+    categories: [categories[0]?.name || CATEGORIES[0] || "Apartments"],
     price: "",
     unit: "per piece",
     sku: "",
@@ -279,10 +285,11 @@ export function ProductManager({
   const filteredProducts = useMemo(() => {
     return products
       .filter((p) => {
-        const matchesCategory = selectedCategory === "All" || p.category === selectedCategory;
+        const matchesCategory = productMatchesCategory(p, selectedCategory);
+        const allCatStr = getProductCategories(p).join(" ").toLowerCase();
         const matchesSearch =
           p.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-          p.category.toLowerCase().includes(searchTerm.toLowerCase()) ||
+          allCatStr.includes(searchTerm.toLowerCase()) ||
           (p.sku && p.sku.toLowerCase().includes(searchTerm.toLowerCase())) ||
           p.description.toLowerCase().includes(searchTerm.toLowerCase());
 
@@ -344,9 +351,11 @@ export function ProductManager({
     setUploadStats(null);
     setImageMode("upload");
     setUrlInput("");
+    const defaultCat = categories[0]?.name || CATEGORIES[0] || "Apartments";
     setFormData({
       name: "",
-      category: categories[0]?.name || CATEGORIES[0] || "Apartments",
+      category: defaultCat,
+      categories: [defaultCat],
       price: "",
       unit: "per piece",
       sku: "",
@@ -400,9 +409,11 @@ export function ProductManager({
         ? cleanedImages[0] || ""
         : rawCover;
 
+    const initialCats = getProductCategories(product);
     setFormData({
       name: product.name,
-      category: product.category,
+      category: initialCats[0] || product.category || "",
+      categories: initialCats,
       price: product.price || "",
       unit: product.unit || "per piece",
       sku: product.sku || "",
@@ -628,8 +639,15 @@ export function ProductManager({
   const handleSubmitProduct = async (e?: FormEvent) => {
     if (e) e.preventDefault();
     setFormError("");
-    if (!formData.name?.trim() || !formData.category?.trim()) {
-      setFormError("Product name and category are required.");
+    const selectedCats = Array.from(
+      new Set([
+        ...(Array.isArray(formData.categories) ? formData.categories : []),
+        ...(formData.category?.trim() ? [formData.category.trim()] : []),
+      ].filter(Boolean)),
+    );
+
+    if (!formData.name?.trim() || selectedCats.length === 0) {
+      setFormError("Product name and at least one category are required.");
       return;
     }
 
@@ -654,7 +672,8 @@ export function ProductManager({
 
     const payload: Omit<ProductItem, "id"> = {
       name: formData.name.trim(),
-      category: formData.category,
+      category: selectedCats[0],
+      categories: selectedCats,
       price: formData.price?.trim() || "",
       unit: formData.unit || "per piece",
       sku: formData.sku?.trim() || "",
@@ -833,7 +852,7 @@ export function ProductManager({
                     : "Add New Product to Catalog"}
                 </h1>
                 <p className="text-xs text-muted-foreground">
-                  Full-page dedicated editor. Fill in specifications, images up to 10 MB, and pricing.
+                  Full-page dedicated editor. Fill in specifications, Cloud Storage images up to {MAX_IMAGE_SIZE_MB} MB each, and pricing.
                 </p>
               </div>
             </div>
@@ -914,13 +933,18 @@ export function ProductManager({
                   />
                 </div>
 
-                {/* Category & SKU in 2 columns */}
-                <div className="grid gap-4 sm:grid-cols-2">
+                {/* Multi-Category Selection & SKU */}
+                <div className="space-y-4">
                   <div>
-                    <div className="flex items-center justify-between">
-                      <label className="text-xs font-bold text-foreground">
-                        Category <span className="text-destructive">*</span>
-                      </label>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <div className="flex items-center gap-2">
+                        <label className="text-xs font-bold text-foreground">
+                          Categories (Multi-Select) <span className="text-destructive">*</span>
+                        </label>
+                        <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-bold text-primary">
+                          {(formData.categories || (formData.category ? [formData.category] : [])).length} Selected
+                        </span>
+                      </div>
                       <button
                         type="button"
                         onClick={() => setIsCategoryModalOpen(true)}
@@ -935,23 +959,59 @@ export function ProductManager({
                         required
                         placeholder="Enter category name"
                         value={formData.category || ""}
-                        onChange={(e) => setFormData({ ...formData, category: e.target.value })}
-                        className="mt-1.5 w-full rounded-xl border border-input bg-background px-3.5 py-2 text-xs text-foreground focus:border-primary focus:outline-none"
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            category: e.target.value,
+                            categories: e.target.value ? [e.target.value] : [],
+                          })
+                        }
+                        className="w-full rounded-xl border border-input bg-background px-3.5 py-2 text-xs text-foreground focus:border-primary focus:outline-none"
                       />
                     ) : (
-                      <select
-                        required
-                        value={formData.category || ""}
-                        onChange={(e) => setFormData({ ...formData, category: e.target.value })}
-                        className="mt-1.5 w-full rounded-xl border border-input bg-background px-3.5 py-2.5 text-xs text-foreground focus:border-primary focus:outline-none"
-                      >
-                        <option value="">Select a category</option>
-                        {categoryNames.map((cat) => (
-                          <option key={cat} value={cat}>
-                            {cat}
-                          </option>
-                        ))}
-                      </select>
+                      <div className="rounded-xl border border-input bg-background/60 p-3">
+                        <div className="flex flex-wrap gap-2">
+                          {categoryNames.map((cat) => {
+                            const currentCats = formData.categories || (formData.category ? [formData.category] : []);
+                            const isSelected = currentCats.includes(cat);
+                            return (
+                              <button
+                                key={cat}
+                                type="button"
+                                onClick={() => {
+                                  const nextCats = isSelected
+                                    ? currentCats.filter((c) => c !== cat)
+                                    : [...currentCats, cat];
+                                  setFormData({
+                                    ...formData,
+                                    categories: nextCats,
+                                    category: nextCats[0] || "",
+                                  });
+                                }}
+                                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer border ${
+                                  isSelected
+                                    ? "bg-primary text-primary-foreground border-primary shadow-xs"
+                                    : "bg-muted/40 text-muted-foreground border-border hover:bg-muted hover:text-foreground"
+                                }`}
+                              >
+                                <span
+                                  className={`size-3.5 rounded flex items-center justify-center border ${
+                                    isSelected
+                                      ? "bg-white/20 border-white/40"
+                                      : "border-muted-foreground/40"
+                                  }`}
+                                >
+                                  {isSelected && <Check className="size-2.5" />}
+                                </span>
+                                <span>{cat}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <p className="text-[11px] text-muted-foreground mt-2">
+                          Select one or more categories. The product will automatically appear under all selected categories in the store.
+                        </p>
+                      </div>
                     )}
                   </div>
 
@@ -1405,7 +1465,9 @@ export function ProductManager({
                     <div className="text-center">
                       <span className="text-xs font-bold text-foreground block">
                         {isUploadingImage
-                          ? "Uploading photos..."
+                          ? uploadProgress
+                            ? `Uploading ${uploadProgress.current} of ${uploadProgress.total} to Cloud Storage...`
+                            : "Uploading photos to Cloud Storage..."
                           : isDragOver
                             ? "Drop your images here"
                             : "Select Multiple Files or Drag & Drop"}

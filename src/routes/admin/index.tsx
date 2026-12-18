@@ -23,6 +23,8 @@ import {
   subscribeReminders,
   markReminderCompleted,
   processDueRemindersFallback,
+  processRenewalMilestones,
+  queueSmsAlert,
   sendManualMaintenanceNotification,
   subscribeShippingSettings,
   updateShippingSettings,
@@ -213,7 +215,7 @@ function AdminPage() {
 
   // Task E: Refill / Renewal Reminders State
   const [remindersList, setRemindersList] = useState<ReminderItem[]>([]);
-  const [renewalFilter, setRenewalFilter] = useState<"all" | "due" | "overdue" | "completed">("all");
+  const [renewalFilter, setRenewalFilter] = useState<"all" | "d30" | "d60" | "d90" | "due" | "overdue" | "completed">("all");
   const [renewalSearch, setRenewalSearch] = useState<string>("");
   const [completingReminder, setCompletingReminder] = useState<ReminderItem | null>(null);
   const [completionDateInput, setCompletionDateInput] = useState<string>("");
@@ -1255,6 +1257,9 @@ function AdminPage() {
       const isDue = r.alertDate <= today && r.status === "pending";
 
       if (renewalFilter === "due" && !isDue) return false;
+      if (renewalFilter === "d30" && !(daysDiff >= 0 && daysDiff <= 30 && r.status !== "completed")) return false;
+      if (renewalFilter === "d60" && !(daysDiff > 30 && daysDiff <= 60 && r.status !== "completed")) return false;
+      if (renewalFilter === "d90" && !(daysDiff > 60 && daysDiff <= 90 && r.status !== "completed")) return false;
       if (renewalFilter === "overdue" && !isOverdue) return false;
       if (renewalFilter === "completed" && r.status !== "completed") return false;
 
@@ -3547,17 +3552,19 @@ function AdminPage() {
                     variant="outline"
                     size="sm"
                     onClick={async () => {
-                      const count = await processDueRemindersFallback();
+                      const milestoneCount = await processRenewalMilestones(remindersList);
+                      const fallbackCount = await processDueRemindersFallback();
+                      const total = milestoneCount + fallbackCount;
                       showSuccessMessage(
-                        count > 0
-                          ? `Processed and dispatched alerts for ${count} due equipment reminder(s).`
-                          : "All renewal reminders are up to date. No pending alerts due today.",
+                        total > 0
+                          ? `Dispatched 30/60/90-day in-app, SMS & email alerts for ${total} equipment reminder(s).`
+                          : "All 30/60/90-day renewal reminders are up to date.",
                       );
                     }}
                     className="gap-1.5 text-xs font-semibold"
                   >
                     <RefreshCw className="size-3.5 text-primary" />
-                    <span>Run Alerts Fallback</span>
+                    <span>Run 30/60/90d Alerts</span>
                   </Button>
                 </div>
               </div>
@@ -3621,6 +3628,30 @@ function AdminPage() {
                   {(
                     [
                       { id: "all", label: "All Reminders", count: remindersList.length },
+                      {
+                        id: "d30",
+                        label: "30 Days",
+                        count: remindersList.filter((r) => {
+                          const d = getDaysDiff(getKolkataDateString(), r.renewalDate);
+                          return d >= 0 && d <= 30 && r.status !== "completed";
+                        }).length,
+                      },
+                      {
+                        id: "d60",
+                        label: "60 Days",
+                        count: remindersList.filter((r) => {
+                          const d = getDaysDiff(getKolkataDateString(), r.renewalDate);
+                          return d > 30 && d <= 60 && r.status !== "completed";
+                        }).length,
+                      },
+                      {
+                        id: "d90",
+                        label: "90 Days",
+                        count: remindersList.filter((r) => {
+                          const d = getDaysDiff(getKolkataDateString(), r.renewalDate);
+                          return d > 60 && d <= 90 && r.status !== "completed";
+                        }).length,
+                      },
                       { id: "due", label: "Action Due", count: dueRemindersCount },
                       {
                         id: "overdue",
@@ -3783,6 +3814,28 @@ function AdminPage() {
 
                               <td className="px-4 py-3 text-right whitespace-nowrap">
                                 <div className="flex items-center justify-end gap-1.5">
+                                  {r.customerPhone && (
+                                    <a
+                                      href={`sms:${r.customerPhone.replace(/\s+/g, "")}?body=${encodeURIComponent(
+                                        `Sri Udharchi Enterprises: Reminder that your ${r.productName || "safety equipment"} (Order #${r.orderId}) is due for refill/inspection on ${r.renewalDate || r.dueDate}. Call +91 8639858221 to schedule.`,
+                                      )}`}
+                                      onClick={() => {
+                                        queueSmsAlert({
+                                          to: r.customerPhone || "",
+                                          message: `Reminder for ${r.productName} (Order #${r.orderId}) due on ${r.renewalDate}`,
+                                          userId: r.userId,
+                                          orderId: r.orderId,
+                                          reminderId: r.id,
+                                          milestone: "manual_sms",
+                                        }).catch(() => {});
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20"
+                                      title="Send SMS Reminder"
+                                    >
+                                      <MessageSquare className="size-3.5" />
+                                      <span>SMS</span>
+                                    </a>
+                                  )}
                                   <Button
                                     size="sm"
                                     variant="outline"

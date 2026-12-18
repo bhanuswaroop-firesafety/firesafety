@@ -195,6 +195,7 @@ function CheckoutPage() {
           quantity: searchQty,
           specs: urlProduct.specs,
           sku: urlProduct.sku,
+          renewalMonths: urlProduct.renewalMonths,
         },
       ];
     }

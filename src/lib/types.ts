@@ -2,6 +2,7 @@ export interface ProductItem {
   id?: string | undefined;
   name: string;
   category: string;
+  categories?: string[] | undefined; // Multi-category support
   description: string;
   image: string; // Primary / cover photo for backwards compatibility
   images?: string[] | undefined; // Multiple gallery pictures
@@ -249,10 +250,32 @@ export interface ReminderItem {
   alertDate: string; // YYYY-MM-DD in Asia/Kolkata (renewalDate - 7 days)
   status: "pending" | "sent" | "completed" | "snoozed";
   cycle?: number | undefined;
+  milestoneAlertsSent?: {
+    d90?: boolean | undefined;
+    d60?: boolean | undefined;
+    d30?: boolean | undefined;
+    d7?: boolean | undefined;
+    overdue?: boolean | undefined;
+  } | undefined;
+  smsAlertSentAt?: string | undefined;
   createdAt: string;
   updatedAt?: string | undefined;
   completedAt?: string | undefined;
   lastAlertSentAt?: string | undefined;
+}
+
+export interface SmsQueueItem {
+  id?: string | undefined;
+  to: string;
+  message: string;
+  userId?: string | undefined;
+  orderId?: string | undefined;
+  reminderId?: string | undefined;
+  milestone?: "90_days" | "60_days" | "30_days" | "7_days" | "overdue" | "order_placed" | "order_shipped" | string;
+  status: "queued" | "sent" | "failed";
+  providerResponse?: string | undefined;
+  createdAt: string;
+  sentAt?: string | undefined;
 }
 
 // In-app Notifications (notifications/{notificationId})

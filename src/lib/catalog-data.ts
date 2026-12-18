@@ -702,3 +702,37 @@ export function resolveProductDisplayImage(product?: Partial<ProductItem> | null
   // 4. Otherwise, for non-extinguisher equipment, NEVER show a cylinder. Return appropriate category visual.
   return getProductFallbackImage(product.category, product.name);
 }
+
+/**
+ * Returns normalized list of unique categories assigned to a product.
+ * Supports both legacy single `category` and new multi-select `categories`.
+ */
+export function getProductCategories(
+  product?: Partial<ProductItem> | null,
+): string[] {
+  if (!product) return [];
+  const set = new Set<string>();
+  if (Array.isArray(product.categories)) {
+    for (const c of product.categories) {
+      if (typeof c === "string" && c.trim()) {
+        set.add(c.trim());
+      }
+    }
+  }
+  if (typeof product.category === "string" && product.category.trim()) {
+    set.add(product.category.trim());
+  }
+  return Array.from(set);
+}
+
+/**
+ * Checks whether a product belongs to a given category filter.
+ */
+export function productMatchesCategory(
+  product: Partial<ProductItem> | null | undefined,
+  targetCategory: string,
+): boolean {
+  if (!targetCategory || targetCategory === "All") return true;
+  const cats = getProductCategories(product);
+  return cats.some((c) => c.toLowerCase() === targetCategory.toLowerCase());
+}

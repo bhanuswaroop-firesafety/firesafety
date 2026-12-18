@@ -45,6 +45,8 @@ import {
   resolveProductDisplayImage,
   getProductFallbackImage,
   isCylinderAsset,
+  getProductCategories,
+  productMatchesCategory,
 } from "@/lib/catalog-data";
 import type { ProductItem } from "@/lib/types";
 import { useCart } from "@/lib/cart-context";
@@ -225,8 +227,9 @@ function ProductViewPage() {
   // Catalog products for product-to-product swiping
   const categoryProducts = useMemo(() => {
     if (!product || allProducts.length === 0) return [];
-    const sameCat = allProducts.filter(
-      (p) => p.category?.toLowerCase() === product.category?.toLowerCase(),
+    const prodCats = getProductCategories(product);
+    const sameCat = allProducts.filter((p) =>
+      prodCats.some((c) => productMatchesCategory(p, c)),
     );
     return sameCat.length > 1 ? sameCat : allProducts;
   }, [product, allProducts]);
@@ -464,8 +467,9 @@ function ProductViewPage() {
   // Related products from same category or general catalog
   const relatedProducts = useMemo(() => {
     if (!product) return [];
+    const prodCats = getProductCategories(product);
     const sameCat = allProducts.filter(
-      (p) => p.category === product.category && p.name !== product.name,
+      (p) => p.name !== product.name && prodCats.some((c) => productMatchesCategory(p, c)),
     );
     if (sameCat.length >= 3) return sameCat.slice(0, 3);
     const others = allProducts.filter((p) => p.name !== product.name);

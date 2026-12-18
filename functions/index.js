@@ -7,7 +7,7 @@
 
 const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { onRequest } = require("firebase-functions/v2/https");
-const { onDocumentUpdated } = require("firebase-functions/v2/firestore");
+const { onDocumentUpdated, onDocumentCreated } = require("firebase-functions/v2/firestore");
 const { defineSecret, defineString } = require("firebase-functions/params");
 const admin = require("firebase-admin");
 const nodemailer = require("nodemailer");
@@ -854,6 +854,200 @@ exports.sendOrderShippingEmailManual = onRequest(
       console.error("[Order Dispatch] Error in sendOrderShippingEmailManual:", err);
       res.status(500).json({ success: false, error: err.message });
     }
+  },
+);
+
+/**
+ * Helper: Dispatch SMS via Fast2SMS / Webhook when configured in settings/contact
+ */
+async function dispatchSmsViaGateway(toPhone, message) {
+  try {
+    const cleanDigits = String(toPhone || "").replace(/\D+/g, "");
+    const phone10 = cleanDigits.length >= 10 ? cleanDigits.slice(-10) : cleanDigits;
+    if (!phone10) return { sent: false, reason: "Invalid phone number" };
+
+    const settingsSnap = await db.collection("settings").doc("contact").get();
+    const settings = settingsSnap.exists ? settingsSnap.data() : {};
+    const smsApiKey = settings.smsApiKey || process.env.SMS_API_KEY || "";
+    const smsProvider = (settings.smsProvider || process.env.SMS_PROVIDER || "fast2sms").toLowerCase();
+
+    if (!smsApiKey) {
+      return { sent: false, reason: "SMS_API_KEY not configured in settings/contact" };
+    }
+
+    if (smsProvider === "fast2sms") {
+      const resp = await fetch("https://www.fast2sms.com/dev/bulkV2", {
+        method: "POST",
+        headers: {
+          authorization: smsApiKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          route: "q",
+          message: String(message || "").slice(0, 480),
+          language: "english",
+          flash: 0,
+          numbers: phone10,
+        }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      return { sent: Boolean(resp.ok && json.return), response: JSON.stringify(json) };
+    }
+
+    if (smsProvider === "webhook" && settings.smsWebhookUrl) {
+      const resp = await fetch(settings.smsWebhookUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${smsApiKey}`,
+        },
+        body: JSON.stringify({ to: `+91${phone10}`, message }),
+      });
+      return { sent: resp.ok, response: `HTTP ${resp.status}` };
+    }
+
+    return { sent: false, reason: `Unsupported provider: ${smsProvider}` };
+  } catch (err) {
+    return { sent: false, reason: err.message };
+  }
+}
+
+/**
+ * Firestore Trigger: Automatically process queued SMS alerts in sms_queue/{smsId}
+ */
+exports.onSmsQueued = onDocumentCreated(
+  {
+    document: "sms_queue/{smsId}",
+    region: "us-central1",
+  },
+  async (event) => {
+    const snap = event.data;
+    if (!snap) return null;
+    const data = snap.data();
+    if (!data || data.status !== "queued" || !data.to || !data.message) return null;
+
+    const result = await dispatchSmsViaGateway(data.to, data.message);
+    await snap.ref.update({
+      status: result.sent ? "sent" : "failed",
+      providerResponse: result.response || result.reason || "",
+      sentAt: getKolkataISOString(),
+    });
+    return null;
+  },
+);
+
+/**
+ * Scheduled Daily 30 / 60 / 90-Day Refill & Renewal Milestone Dispatcher (09:05 AM IST)
+ */
+exports.dailyMilestoneRenewalAlerts = onSchedule(
+  {
+    schedule: "5 9 * * *",
+    timeZone: "Asia/Kolkata",
+    region: "us-central1",
+  },
+  async () => {
+    const today = getKolkataDateString();
+    const nowIso = getKolkataISOString();
+    const snapshot = await db.collection("reminders").where("status", "in", ["pending", "sent"]).get();
+    if (snapshot.empty) return null;
+
+    const [ty, tm, td] = today.split("-").map(Number);
+    const todayUtc = Date.UTC(ty, tm - 1, td);
+
+    for (const docSnap of snapshot.docs) {
+      const rem = docSnap.data();
+      if (!rem.renewalDate) continue;
+      const [ry, rm, rd] = String(rem.renewalDate).split("-").map(Number);
+      if (!ry || !rm || !rd) continue;
+      const daysLeft = Math.round((Date.UTC(ry, rm - 1, rd) - todayUtc) / (1000 * 60 * 60 * 24));
+      const sent = rem.milestoneAlertsSent || {};
+
+      let milestoneKey = null;
+      let milestoneLabel = "";
+      let notifTitle = "";
+
+      if (daysLeft < 0 && !sent.overdue) {
+        milestoneKey = "overdue";
+        milestoneLabel = "overdue";
+        notifTitle = `Overdue Refill Alert (${Math.abs(daysLeft)}d past due) ⚠️`;
+      } else if (daysLeft >= 0 && daysLeft <= 7 && !sent.d7) {
+        milestoneKey = "d7";
+        milestoneLabel = "7_days";
+        notifTitle = `Urgent: Refill Due in ${daysLeft} Day(s) 🔔`;
+      } else if (daysLeft > 7 && daysLeft <= 30 && !sent.d30) {
+        milestoneKey = "d30";
+        milestoneLabel = "30_days";
+        notifTitle = `30-Day Refill & Renewal Alert (${daysLeft}d left) 🟠`;
+      } else if (daysLeft > 30 && daysLeft <= 60 && !sent.d60) {
+        milestoneKey = "d60";
+        milestoneLabel = "60_days";
+        notifTitle = `60-Day Safety Refill Reminder (${daysLeft}d left) 🟡`;
+      } else if (daysLeft > 60 && daysLeft <= 90 && !sent.d90) {
+        milestoneKey = "d90";
+        milestoneLabel = "90_days";
+        notifTitle = `90-Day Upcoming Refill Notice (${daysLeft}d left) 🔵`;
+      }
+
+      if (!milestoneKey) continue;
+
+      const bodyMsg =
+        daysLeft < 0
+          ? `Your ${rem.productName} (Order #${rem.orderId}) refill/inspection is ${Math.abs(daysLeft)} days overdue (due ${rem.renewalDate}). Call +91 8639858221.`
+          : `Your ${rem.productName} (Order #${rem.orderId}) is due for refill/inspection in ${daysLeft} days (${rem.renewalDate}). Call +91 8639858221.`;
+
+      await docSnap.ref.update({
+        milestoneAlertsSent: { ...sent, [milestoneKey]: true },
+        updatedAt: nowIso,
+      });
+
+      if (rem.userId && rem.userId !== "guest") {
+        await db.collection("notifications").add({
+          userId: rem.userId,
+          title: notifTitle,
+          message: bodyMsg,
+          type: "renewal",
+          orderId: rem.orderId || "",
+          reminderId: docSnap.id,
+          read: false,
+          createdAt: nowIso,
+        });
+        await sendFcmPushToCustomer(rem.userId, notifTitle, bodyMsg, {
+          orderId: rem.orderId || "",
+          reminderId: docSnap.id,
+          type: "renewal",
+        });
+      }
+
+      if (rem.customerPhone) {
+        await db.collection("sms_queue").add({
+          to: rem.customerPhone,
+          message: `Sri Udharchi Enterprises: ${notifTitle} - ${bodyMsg}`,
+          userId: rem.userId || "guest",
+          orderId: rem.orderId || "",
+          reminderId: docSnap.id,
+          milestone: milestoneLabel,
+          status: "queued",
+          createdAt: nowIso,
+        });
+      }
+
+      if (rem.customerEmail) {
+        await db.collection("mail").add({
+          to: rem.customerEmail,
+          replyTo: "sriudharchienterprises@gmail.com",
+          message: {
+            subject: `${notifTitle} - ${rem.productName} (Order #${rem.orderId})`,
+            text: `Dear ${rem.customerName || "Customer"},\n\n${bodyMsg}\n\nSri Udharchi Enterprises (+91 8639858221)`,
+            html: `<p>Dear ${rem.customerName || "Customer"},</p><p><strong>${notifTitle}</strong></p><p>${bodyMsg}</p><p>Regards,<br/>Sri Udharchi Enterprises (+91 8639858221)</p>`,
+          },
+          orderId: rem.orderId || "",
+          reminderId: docSnap.id,
+          type: "renewal_milestone",
+          createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+      }
+    }
+    return null;
   },
 );
 

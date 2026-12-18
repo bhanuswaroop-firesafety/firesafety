@@ -43,6 +43,7 @@ import type {
   FeedbackItem,
   ReminderItem,
   NotificationItem,
+  SmsQueueItem,
   PaymentLogItem,
   BannerItem,
 } from "./types";
@@ -784,33 +785,62 @@ export async function submitOrder(order: Partial<OrderItem>): Promise<string> {
     console.warn("Customer record / lead linkage notice:", err);
   }
 
-  // 3. Automatically schedule maintenance/renewal reminders for any ordered items with renewalMonths
+  // 3. Automatically schedule maintenance/renewal reminders for ordered equipment
   if (cleanOrder.items && cleanOrder.items.length > 0) {
+    const cachedCatalog = getCachedProducts();
     for (const item of cleanOrder.items) {
-      if (item.renewalMonths) {
+      const matchedCatalogProd = cachedCatalog.find(
+        (p) =>
+          (item.productId && p.id === item.productId) ||
+          p.name.toLowerCase() === item.name.toLowerCase(),
+      );
+      const lowerName = (item.name || "").toLowerCase();
+      const inferredRenewalMonths: 3 | 6 | 9 | 12 | undefined =
+        item.renewalMonths ||
+        matchedCatalogProd?.renewalMonths ||
+        (/extinguisher|cylinder|hydrant|sprinkler|suppression|alarm|refill|amc|hose|foam|co2/.test(
+          lowerName,
+        )
+          ? 12
+          : undefined);
+
+      if (inferredRenewalMonths) {
         createRenewalReminder(
           cleanOrder,
           {
-            productId: item.productId,
+            productId: item.productId || matchedCatalogProd?.id,
             name: item.name,
-            renewalMonths: item.renewalMonths,
+            renewalMonths: inferredRenewalMonths,
           },
           cleanOrder.installDate || getKolkataDateString(),
           1,
-        ).then((rem) => {
-          if (rem && cleanOrder.customerId) {
-            createNotification({
-              userId: cleanOrder.customerId,
-              title: "Maintenance Schedule Activated 🛡️",
-              message: `Automatic maintenance schedule for ${item.name} (Order #${orderNumber}) has been added to your timeline. Scheduled refill/service date: ${rem.renewalDate}.`,
-              type: "renewal",
-              orderId: orderNumber,
-              reminderId: rem.id,
-              read: false,
-              createdAt: now,
-            }).catch((e) => console.warn("Auto notification notice:", e));
-          }
-        }).catch((e) => console.warn("Auto-create reminder notice on order placement:", e));
+        )
+          .then((rem) => {
+            if (!rem) return;
+            if (cleanOrder.customerId) {
+              createNotification({
+                userId: cleanOrder.customerId,
+                title: "Refill & Renewal Schedule Started 🛡️",
+                message: `30/60/90-day refill & maintenance alerts activated for ${item.name} (Order #${orderNumber}). Next due date: ${rem.renewalDate} (${inferredRenewalMonths} months).`,
+                type: "renewal",
+                orderId: orderNumber,
+                reminderId: rem.id,
+                read: false,
+                createdAt: now,
+              }).catch((e) => console.warn("Auto notification notice:", e));
+            }
+            if (cleanOrder.customerPhone) {
+              queueSmsAlert({
+                to: cleanOrder.customerPhone,
+                message: `Sri Udharchi Enterprises: Refill/AMC tracking started for ${item.name} (Order #${orderNumber}). Due on ${rem.renewalDate}. We will notify you at 90, 60 & 30 days.`,
+                userId: cleanOrder.customerId,
+                orderId: orderNumber,
+                reminderId: rem.id,
+                milestone: "order_placed",
+              }).catch(() => {});
+            }
+          })
+          .catch((e) => console.warn("Auto-create reminder notice on order placement:", e));
       }
     }
   }
@@ -2722,6 +2752,143 @@ export async function processDueRemindersFallback(): Promise<number> {
     console.warn("processDueRemindersFallback notice:", err);
     return 0;
   }
+}
+
+function getDaysUntilKolkataDate(todayStr: string, targetStr: string): number {
+  const [ty, tm, td] = todayStr.split("-").map(Number);
+  const [ry, rm, rd] = targetStr.split("-").map(Number);
+  if (!ty || !tm || !td || !ry || !rm || !rd) return 999;
+  const t = Date.UTC(ty, tm - 1, td);
+  const r = Date.UTC(ry, rm - 1, rd);
+  return Math.round((r - t) / (1000 * 60 * 60 * 24));
+}
+
+export async function queueSmsAlert(
+  sms: Omit<SmsQueueItem, "id" | "status" | "createdAt">,
+): Promise<void> {
+  if (!sms.to) return;
+  try {
+    await addDoc(
+      collection(db, "sms_queue"),
+      cleanFirestoreData({
+        ...sms,
+        status: "queued",
+        createdAt: getKolkataISOString(),
+      }),
+    );
+  } catch (err) {
+    console.warn("SMS queue notice:", err);
+  }
+}
+
+/**
+ * Checks active reminders for 90-day, 60-day, 30-day, 7-day, and overdue windows.
+ * Triggers in-page notifications, SMS queue alerts, and email queue alerts once per milestone.
+ */
+export async function processRenewalMilestones(
+  remindersList: ReminderItem[],
+  currentUserId?: string,
+): Promise<number> {
+  if (!remindersList || remindersList.length === 0) return 0;
+  const today = getKolkataDateString();
+  const nowIso = getKolkataISOString();
+  let triggered = 0;
+
+  for (const rem of remindersList) {
+    const reminderId = rem.id || rem.reminderId;
+    if (!reminderId || rem.status === "completed") continue;
+    if (currentUserId && rem.userId !== currentUserId) continue;
+
+    const daysLeft = getDaysUntilKolkataDate(today, rem.renewalDate);
+    const sent = rem.milestoneAlertsSent || {};
+
+    let milestoneKey: keyof NonNullable<ReminderItem["milestoneAlertsSent"]> | null = null;
+    let milestoneLabel = "";
+    let notifTitle = "";
+
+    if (daysLeft < 0 && !sent.overdue) {
+      milestoneKey = "overdue";
+      milestoneLabel = "overdue";
+      notifTitle = `Overdue Refill Alert (${Math.abs(daysLeft)}d past due) ⚠️`;
+    } else if (daysLeft >= 0 && daysLeft <= 7 && !sent.d7) {
+      milestoneKey = "d7";
+      milestoneLabel = "7_days";
+      notifTitle = `Urgent: Refill Due in ${daysLeft} Day${daysLeft === 1 ? "" : "s"} 🔔`;
+    } else if (daysLeft > 7 && daysLeft <= 30 && !sent.d30) {
+      milestoneKey = "d30";
+      milestoneLabel = "30_days";
+      notifTitle = `30-Day Refill & Renewal Alert (${daysLeft}d left) 🟠`;
+    } else if (daysLeft > 30 && daysLeft <= 60 && !sent.d60) {
+      milestoneKey = "d60";
+      milestoneLabel = "60_days";
+      notifTitle = `60-Day Safety Refill Reminder (${daysLeft}d left) 🟡`;
+    } else if (daysLeft > 60 && daysLeft <= 90 && !sent.d90) {
+      milestoneKey = "d90";
+      milestoneLabel = "90_days";
+      notifTitle = `90-Day Upcoming Refill Notice (${daysLeft}d left) 🔵`;
+    }
+
+    if (!milestoneKey) continue;
+
+    try {
+      const updatedMilestones = { ...sent, [milestoneKey]: true };
+      await updateDoc(doc(db, "reminders", reminderId), {
+        milestoneAlertsSent: updatedMilestones,
+        updatedAt: nowIso,
+      });
+
+      const bodyMsg =
+        daysLeft < 0
+          ? `Your ${rem.productName} (Order #${rem.orderId}) refill/inspection is ${Math.abs(daysLeft)} days overdue (due ${rem.renewalDate}). Call +91 8639858221 to book immediately.`
+          : `Your ${rem.productName} (Order #${rem.orderId}) is due for refill/inspection in ${daysLeft} days (${rem.renewalDate}). Call +91 8639858221 to schedule.`;
+
+      if (rem.userId && rem.userId !== "guest") {
+        await createNotification({
+          userId: rem.userId,
+          title: notifTitle,
+          message: bodyMsg,
+          type: "renewal",
+          orderId: rem.orderId,
+          reminderId,
+          read: false,
+          createdAt: nowIso,
+        });
+      }
+
+      if (rem.customerPhone) {
+        await queueSmsAlert({
+          to: rem.customerPhone,
+          message: `Sri Udharchi Enterprises: ${notifTitle} - ${bodyMsg}`,
+          userId: rem.userId,
+          orderId: rem.orderId,
+          reminderId,
+          milestone: milestoneLabel,
+        });
+      }
+
+      if (rem.customerEmail) {
+        await addDoc(collection(db, "mail"), {
+          to: rem.customerEmail,
+          replyTo: "sriudharchienterprises@gmail.com",
+          message: {
+            subject: `${notifTitle} - ${rem.productName} (Order #${rem.orderId})`,
+            text: `Dear ${rem.customerName || "Customer"},\n\n${bodyMsg}\n\nSri Udharchi Enterprises\nSupport: +91 8639858221`,
+            html: `<p>Dear ${rem.customerName || "Customer"},</p><p><strong>${notifTitle}</strong></p><p>${bodyMsg}</p><p>Regards,<br/>Sri Udharchi Enterprises (+91 8639858221)</p>`,
+          },
+          orderId: rem.orderId,
+          reminderId,
+          type: "renewal_milestone",
+          createdAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+
+      triggered++;
+    } catch (err) {
+      console.warn(`Milestone alert error for ${reminderId}:`, err);
+    }
+  }
+
+  return triggered;
 }
 
 // ========================================================
