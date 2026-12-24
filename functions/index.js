@@ -8,7 +8,7 @@
 const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { onRequest } = require("firebase-functions/v2/https");
 const { onDocumentUpdated, onDocumentCreated } = require("firebase-functions/v2/firestore");
-const { defineSecret, defineString } = require("firebase-functions/params");
+const { defineString } = require("firebase-functions/params");
 const admin = require("firebase-admin");
 const nodemailer = require("nodemailer");
 
@@ -18,11 +18,9 @@ if (!admin.apps.length) {
 
 const db = admin.firestore();
 
-// Define Secrets and Environment Parameters
-const smtpPass = defineSecret("SMTP_PASS");
+// Environment Parameters (with Firestore settings/contact fallback)
 const smtpUser = defineString("SMTP_USER", { default: "sriudharchienterprises@gmail.com" });
 const adminEmail = defineString("ADMIN_EMAIL", { default: "bhanuswaroop04@gmail.com" });
-const razorpayKeySecret = defineSecret("RAZORPAY_KEY_SECRET");
 const razorpayKeyId = defineString("RAZORPAY_KEY_ID", { default: "rzp_test_TsSdQPZMXEYn5z" });
 const crypto = require("crypto");
 
@@ -53,9 +51,7 @@ function getEmailTransporter(contactInfo) {
     try {
       user = smtpUser.value();
     } catch (e) {}
-    try {
-      pass = smtpPass.value();
-    } catch (e) {}
+    pass = process.env.SMTP_PASS || "";
 
     if (!user && contactInfo && contactInfo.smtpUser) user = contactInfo.smtpUser;
     if (!pass && contactInfo && contactInfo.smtpPass) pass = contactInfo.smtpPass;
@@ -261,7 +257,6 @@ exports.dailyRenewalAlerts = onSchedule(
     timeZone: "Asia/Kolkata",
     memory: "256MiB",
     timeoutSeconds: 120,
-    secrets: [smtpPass],
   },
   async () => {
     await processDueReminders();
@@ -274,7 +269,6 @@ exports.dailyRenewalAlerts = onSchedule(
 exports.triggerRenewalAlertsManual = onRequest(
   {
     cors: true,
-    secrets: [smtpPass],
   },
   async (req, res) => {
     try {
@@ -293,7 +287,6 @@ exports.triggerRenewalAlertsManual = onRequest(
 exports.createRazorpayOrder = onRequest(
   {
     cors: true,
-    secrets: [razorpayKeySecret],
   },
   async (req, res) => {
     if (req.method !== "POST") {
@@ -308,12 +301,7 @@ exports.createRazorpayOrder = onRequest(
       }
 
       const keyId = razorpayKeyId.value() || "rzp_test_TsSdQPZMXEYn5z";
-      let keySecret = "";
-      try {
-        keySecret = razorpayKeySecret.value();
-      } catch (e) {
-        keySecret = process.env.RAZORPAY_KEY_SECRET || "CTT36f8FfIcQOV14B9u9FwUu";
-      }
+      const keySecret = process.env.RAZORPAY_KEY_SECRET || "CTT36f8FfIcQOV14B9u9FwUu";
 
       const auth = Buffer.from(`${keyId}:${keySecret}`).toString("base64");
       const resp = await fetch("https://api.razorpay.com/v1/orders", {
@@ -351,7 +339,6 @@ exports.createRazorpayOrder = onRequest(
 exports.verifyRazorpayPayment = onRequest(
   {
     cors: true,
-    secrets: [razorpayKeySecret],
   },
   async (req, res) => {
     if (req.method !== "POST") {
@@ -365,12 +352,7 @@ exports.verifyRazorpayPayment = onRequest(
         return;
       }
 
-      let keySecret = "";
-      try {
-        keySecret = razorpayKeySecret.value();
-      } catch (e) {
-        keySecret = process.env.RAZORPAY_KEY_SECRET || "CTT36f8FfIcQOV14B9u9FwUu";
-      }
+      const keySecret = process.env.RAZORPAY_KEY_SECRET || "CTT36f8FfIcQOV14B9u9FwUu";
 
       let isValid = true;
       if (razorpay_order_id && razorpay_signature) {
@@ -757,7 +739,6 @@ async function sendPushNotificationToCustomer(customerId, { title, body, url, or
 exports.onOrderStatusUpdated = onDocumentUpdated(
   {
     document: "orders/{orderId}",
-    secrets: [smtpPass],
   },
   async (event) => {
     const beforeData = event.data?.before?.data();
@@ -819,7 +800,6 @@ exports.onOrderStatusUpdated = onDocumentUpdated(
 exports.sendOrderShippingEmailManual = onRequest(
   {
     cors: true,
-    secrets: [smtpPass],
   },
   async (req, res) => {
     try {
